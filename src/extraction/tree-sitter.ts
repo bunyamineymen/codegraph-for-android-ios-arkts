@@ -308,6 +308,13 @@ const INSTANTIATION_KINDS: ReadonlySet<string> = new Set([
   'composite_literal',               // go — `Widget{...}` / `pkga.Widget{...}`
   'struct_expression',               // rust — `Widget { n: 1 }` / `m::Widget { .. }`
   'instance_expression',             // scala — `new Monoid[Int] { ... }`
+  // arkts (ArkUI) — a component used WITH a trailing children block,
+  // `Card({ ... }) { Text() }`, parses as this dedicated node (its `function`
+  // field is the component name). The leaf form `Card({ ... })` is a plain
+  // call_expression and is already promoted calls→instantiates by the resolver
+  // when it resolves to a `struct`; this closes the block form so component
+  // composition links to its `struct` definition end-to-end.
+  'arkui_component_expression',      // arkts — `Card({...}) { ... }`
 ]);
 
 /**

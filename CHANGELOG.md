@@ -9,6 +9,9 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### New Features
+
+- CodeGraph now indexes **ArkTS** (`.ets`), the language of OpenHarmony / HarmonyOS apps. ArkUI components (`@Component struct Foo { build() { … } }`) are indexed as symbols alongside classes, interfaces, enums, type aliases, methods, and imports, and call/instantiation edges resolve across files. Component composition is tracked too — when one component renders another in its `build()` method (`Card({ … })` or `Card({ … }) { … }`), CodeGraph links it to the child component's definition, so `codegraph_explore` traces a screen from its top-level page down through the components it renders and on to the service methods a tap handler calls — instead of returning "not found" for `.ets` files. (#396)
 
 ## [1.1.1] - 2026-06-24
 

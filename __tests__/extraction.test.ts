@@ -36,6 +36,11 @@ describe('Language Detection', () => {
     expect(detectLanguage('components/Button.tsx')).toBe('tsx');
   });
 
+  it('should detect ArkTS files', () => {
+    expect(detectLanguage('pages/Index.ets')).toBe('arkts');
+    expect(detectLanguage('common/components/Card.ets')).toBe('arkts');
+  });
+
   it('should detect JavaScript files', () => {
     expect(detectLanguage('index.js')).toBe('javascript');
     expect(detectLanguage('App.jsx')).toBe('jsx');
@@ -958,6 +963,161 @@ impl Counter {
       (r) => r.referenceKind === 'implements'
     );
     expect(implRefs).toHaveLength(0);
+  });
+});
+
+describe('ArkTS Extraction', () => {
+  it('should extract an ArkUI struct component with its methods and state', () => {
+    const code = `
+@Entry
+@Component
+struct Index {
+  @State message: string = 'Hello';
+
+  aboutToAppear(): void {
+    this.loadData();
+  }
+
+  loadData(): void {
+    helper();
+  }
+
+  build() {
+    Column() {
+      Text(this.message)
+    }
+  }
+}
+`;
+    const result = extractFromSource('pages/Index.ets', code);
+
+    const structNode = result.nodes.find((n) => n.kind === 'struct' && n.name === 'Index');
+    expect(structNode).toBeDefined();
+    expect(structNode?.language).toBe('arkts');
+
+    const methods = result.nodes.filter((n) => n.kind === 'method').map((n) => n.name);
+    expect(methods).toEqual(expect.arrayContaining(['aboutToAppear', 'loadData', 'build']));
+
+    const message = result.nodes.find((n) => n.name === 'message');
+    expect(message).toBeDefined();
+  });
+
+  it('should extract classes, interfaces, enums, and type aliases like TypeScript', () => {
+    const code = `
+interface Item {
+  id: number;
+  title: string;
+}
+
+enum Status {
+  Active,
+  Done,
+}
+
+type Handler = (id: number) => void;
+
+class Repo {
+  add(item: Item): void {}
+}
+`;
+    const result = extractFromSource('model.ets', code);
+    const kinds = new Map(result.nodes.map((n) => [n.name, n.kind]));
+
+    expect(kinds.get('Item')).toBe('interface');
+    expect(kinds.get('Status')).toBe('enum');
+    expect(kinds.get('Handler')).toBe('type_alias');
+    expect(kinds.get('Repo')).toBe('class');
+    expect(kinds.get('add')).toBe('method');
+  });
+
+  it('should extract exported functions and call edges', () => {
+    const code = `
+export function formatTitle(title: string): string {
+  return title.toUpperCase();
+}
+
+function render(title: string): void {
+  formatTitle(title);
+}
+`;
+    const result = extractFromSource('util.ets', code);
+
+    const fn = result.nodes.find((n) => n.kind === 'function' && n.name === 'formatTitle');
+    expect(fn).toBeDefined();
+
+    const callRef = result.unresolvedReferences.find(
+      (r) => r.referenceKind === 'calls' && r.referenceName === 'formatTitle'
+    );
+    expect(callRef).toBeDefined();
+  });
+
+  it('should extract imports', () => {
+    const code = `
+import { router } from '@kit.ArkUI';
+import { TaskService } from '../services/TaskService';
+`;
+    const result = extractFromSource('pages/Detail.ets', code);
+    const importRef = result.unresolvedReferences.find(
+      (r) => r.referenceKind === 'imports' && r.referenceName === '../services/TaskService'
+    );
+    expect(importRef).toBeDefined();
+  });
+
+  it('should link ArkUI component composition to the child struct', () => {
+    // The block form `Card({...}) { ... }` parses as arkui_component_expression
+    // and emits an `instantiates` ref; the leaf form `Header()` is a call that
+    // the resolver promotes calls->instantiates once it resolves to a struct.
+    const code = `
+@Entry
+@Component
+struct Index {
+  build() {
+    Column() {
+      Header()
+      Card({ label: 'x' }) {
+        Text('child')
+      }
+    }
+  }
+}
+`;
+    const result = extractFromSource('pages/Index.ets', code);
+
+    const blockRef = result.unresolvedReferences.find(
+      (r) => r.referenceKind === 'instantiates' && r.referenceName === 'Card'
+    );
+    expect(blockRef).toBeDefined();
+
+    const leafRef = result.unresolvedReferences.find(
+      (r) => r.referenceKind === 'calls' && r.referenceName === 'Header'
+    );
+    expect(leafRef).toBeDefined();
+  });
+
+  it('should resolve component composition across files as instantiates edges', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-arkts-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'components'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'pages'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'components', 'Card.ets'),
+        `@Component\nexport struct Card {\n  @Prop label: string;\n  build() {\n    Row() {\n      Text(this.label)\n    }\n  }\n}\n`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'pages', 'Index.ets'),
+        `import { Card } from '../components/Card';\n\n@Entry\n@Component\nstruct Index {\n  build() {\n    Column() {\n      Card({ label: 'x' }) {\n        Text('child')\n      }\n    }\n  }\n}\n`
+      );
+
+      const cg = CodeGraph.initSync(dir, { config: { include: ['**/*.ets'], exclude: [] } });
+      await cg.indexAll();
+      cg.resolveReferences();
+
+      // The page that renders Card depends on the component file that defines it.
+      expect(cg.getFileDependents('components/Card.ets')).toContain('pages/Index.ets');
+      cg.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
